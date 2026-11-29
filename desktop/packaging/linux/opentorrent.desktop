@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenTorrent
+GenericName=BitTorrent Client
+Comment=Download and share files with BitTorrent
+Exec=opentorrent %U
+Icon=opentorrent
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+StartupWMClass=opentorrent

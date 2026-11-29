@@ -6,6 +6,8 @@ A small, ad-free BitTorrent client for Android. Light UI, real [libtorrent](http
 
 No ads, no analytics, no push messaging, no boot receiver, no `JobScheduler`, no wake-up alarms, no self-restart logic.
 
+> **Desktop app:** a cross-platform OpenTorrent for Windows, macOS and Linux is in [`desktop/`](desktop/). It is written in Rust. See [desktop/README.md](desktop/README.md).
+
 ---
 
 ## Features

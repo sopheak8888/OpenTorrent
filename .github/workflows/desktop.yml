@@ -1,0 +1,47 @@
+name: desktop
+
+on:
+  push:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+
+defaults:
+  run:
+    working-directory: desktop
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: opentorrent-linux-x86_64
+            path: desktop/target/release/opentorrent
+          - os: windows-latest
+            artifact: opentorrent-windows-x86_64
+            path: desktop/target/release/opentorrent.exe
+          - os: macos-latest
+            artifact: opentorrent-macos-universal
+            path: desktop/target/OpenTorrent-*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libdbus-1-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - run: cargo test
+      - name: Build (Windows, Linux)
+        if: runner.os != 'macOS'
+        run: cargo build --release
+      - name: Build DMG (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/make-dmg.sh --universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}

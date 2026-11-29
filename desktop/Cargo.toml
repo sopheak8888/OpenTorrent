@@ -1,0 +1,37 @@
+[package]
+name = "opentorrent"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform BitTorrent client without ads"
+license = "MIT"
+
+[dependencies]
+librqbit = { version = "9.1", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
+tokio = { version = "1", features = ["full"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "persistence", "wayland", "x11"] }
+epaint = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+rfd = "0.18"
+notify-rust = "4"
+auto-launch = "0.6"
+directories = "6"
+arboard = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+open = "5"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+fs4 = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+parking_lot = "0.12"
+bytes = "1"
+librqbit-dualstack-sockets = "0.7"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSAppleEventManager", "NSAppleEventDescriptor", "NSNotification", "objc2-core-services"] }
+
+[profile.release]
+lto = "thin"
+strip = true
