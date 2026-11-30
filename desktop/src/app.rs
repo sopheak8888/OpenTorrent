@@ -295,14 +295,14 @@ impl SeedApp {
         }
         let (t, b) = (title.to_string(), body.to_string());
         std::thread::spawn(move || {
-            let _ = notify_rust::Notification::new().appname("OpenTorrent").summary(&t).body(&b).show();
+            let _ = platform::notification().summary(&t).body(&b).show();
         });
     }
 
     /// Like "notify", but wait until the system has the message. Use it just before the process ends.
     fn notify_and_wait(&self, title: &str, body: &str) {
         if self.store.settings.notifications && platform::notifications_available() {
-            let _ = notify_rust::Notification::new().appname("OpenTorrent").summary(title).body(body).show();
+            let _ = platform::notification().summary(title).body(body).show();
         }
     }
 

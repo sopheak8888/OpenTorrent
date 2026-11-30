@@ -87,6 +87,27 @@ pub fn notifications_available() -> bool {
     }
 }
 
+/// Make a notification with the app name. On Windows, use the registered app ID, so the
+/// notification shows "OpenTorrent" and its logo, not "Windows PowerShell".
+pub fn notification() -> notify_rust::Notification {
+    let mut n = notify_rust::Notification::new();
+    n.appname("OpenTorrent");
+    #[cfg(target_os = "windows")]
+    if imp::APP_ID_READY.load(std::sync::atomic::Ordering::Relaxed) {
+        n.app_id(imp::APP_ID);
+    }
+    n
+}
+
+/// Windows: register the notification app ID. Run it once at start. Other systems: nothing to do.
+pub fn register_notification_app() {
+    #[cfg(target_os = "windows")]
+    std::thread::spawn(|| match imp::register_app_id() {
+        Ok(()) => imp::APP_ID_READY.store(true, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => tracing::warn!("could not register the notification app ID: {e:#}"),
+    });
+}
+
 static CANNOT_HIDE_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A Wayland window cannot hide itself. OpenTorrent then minimizes the window instead.
@@ -154,10 +175,31 @@ pub fn make_default_client() -> anyhow::Result<String> {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::sync::atomic::AtomicBool;
+
+    pub const APP_ID: &str = "app.OpenTorrent.OpenTorrent";
+    pub static APP_ID_READY: AtomicBool = AtomicBool::new(false);
+    /// The program icon that build.rs makes. Notifications need it as a file.
+    const ICON: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/opentorrent.ico"));
 
     fn reg(args: &[&str]) -> anyhow::Result<()> {
-        let st = Command::new("reg").args(args).status()?;
+        // CREATE_NO_WINDOW: do not flash a console window.
+        let st = Command::new("reg").args(args).creation_flags(0x0800_0000).status()?;
         anyhow::ensure!(st.success(), "reg {:?} failed", args);
+        Ok(())
+    }
+
+    pub fn register_app_id() -> anyhow::Result<()> {
+        let dirs = directories::ProjectDirs::from("app", "OpenTorrent", "OpenTorrent")
+            .ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+        let icon = dirs.data_dir().join("opentorrent.ico");
+        if std::fs::read(&icon).ok().as_deref() != Some(ICON) {
+            std::fs::write(&icon, ICON)?;
+        }
+        let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
+        reg(&["add", &key, "/v", "DisplayName", "/d", "OpenTorrent", "/f"])?;
+        reg(&["add", &key, "/v", "IconUri", "/d", &icon.display().to_string(), "/f"])?;
         Ok(())
     }
 

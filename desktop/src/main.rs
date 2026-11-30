@@ -4,6 +4,7 @@
 mod analysis;
 mod app;
 mod engine;
+mod logo;
 #[cfg(target_os = "macos")]
 mod macos;
 mod platform;
@@ -68,6 +69,7 @@ fn main() -> eframe::Result {
     };
     #[cfg(target_os = "macos")]
     macos::install_early(instance.incoming.clone());
+    platform::register_notification_app();
     let store = settings::Store::load(&paths.config_file);
     tracing::info!("OpenTorrent {} starting", env!("CARGO_PKG_VERSION"));
 
