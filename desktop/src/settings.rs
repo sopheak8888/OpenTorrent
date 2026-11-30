@@ -89,6 +89,10 @@ pub struct Settings {
     pub add_paused: bool,
     pub notifications: bool,
     pub start_at_login: bool,
+    /// Closing the window hides it. Transfers continue and a tray icon shows.
+    pub run_in_background: bool,
+    /// In the background, quit when nothing is left to download. This also applies at start.
+    pub quit_when_done: bool,
     pub watch_clipboard: bool,
     pub safety_check: bool,
     /// Zero means a random port.
@@ -114,6 +118,8 @@ impl Default for Settings {
             add_paused: false,
             notifications: true,
             start_at_login: false,
+            run_in_background: true,
+            quit_when_done: true,
             watch_clipboard: true,
             safety_check: true,
             listen_port: 0,
@@ -200,13 +206,15 @@ impl Paths {
 /// The app had the name "Seedling" before. Move its folders and files to the new name once.
 fn migrate_from_seedling(new: &directories::ProjectDirs) {
     let Some(old) = directories::ProjectDirs::from("app", "Seedling", "Seedling") else { return };
+    let mut moved = false;
     for (from, to) in [(old.data_dir(), new.data_dir()), (old.config_dir(), new.config_dir())] {
         if from.exists() && !to.exists() && from != to {
             if let Some(parent) = to.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if let Err(e) = std::fs::rename(from, to) {
-                eprintln!("could not move {} to {}: {e}", from.display(), to.display());
+            match std::fs::rename(from, to) {
+                Ok(()) => moved = true,
+                Err(e) => eprintln!("could not move {} to {}: {e}", from.display(), to.display()),
             }
         }
     }
@@ -220,8 +228,12 @@ fn migrate_from_seedling(new: &directories::ProjectDirs) {
             let _ = std::fs::rename(a, b);
         }
     }
-    // The old single-instance port file belongs to the old app.
-    let _ = std::fs::remove_file(new.data_dir().join("instance.port"));
+    // A moved data folder holds the single-instance port file of the old app. Remove it.
+    // Do this only after a move: at other times the file belongs to a running OpenTorrent,
+    // and a second launch needs it to send its links to that copy.
+    if moved {
+        let _ = std::fs::remove_file(new.data_dir().join("instance.port"));
+    }
 }
 
 impl Store {

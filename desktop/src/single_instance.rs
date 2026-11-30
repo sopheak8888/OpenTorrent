@@ -9,6 +9,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 const MAGIC: &str = "OPENTORRENT1";
+/// Put in the incoming queue when a second launch asks to show the window.
+pub const SHOW: &str = "--show";
 
 pub struct Instance {
     pub incoming: Arc<Mutex<Vec<String>>>,
@@ -19,8 +21,9 @@ pub struct Instance {
 pub fn acquire(data_dir: &Path, args: &[String]) -> Option<Instance> {
     let port_file = data_dir.join("instance.port");
     if let Some(port) = std::fs::read_to_string(&port_file).ok().and_then(|s| s.trim().parse::<u16>().ok()) {
-        if forward(port, args).is_ok() {
-            return None;
+        match forward(port, args) {
+            Ok(()) => return None,
+            Err(e) => tracing::info!("no running copy on port {port}: {e}"),
         }
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok();
@@ -60,12 +63,21 @@ impl Instance {
                     }
                     let args: Vec<String> = lines.map_while(Result::ok).collect();
                     let _ = (&stream).write_all(b"OK\n");
-                    incoming.lock().extend(args);
+                    // A second launch always brings the window back, also from the tray.
+                    let mut queue = incoming.lock();
+                    queue.push(SHOW.to_string());
+                    queue.extend(args);
+                    drop(queue);
                     on_message();
                 }
             })
             .ok();
     }
+}
+
+/// Call at exit. A later start then does not wait for a copy that is gone.
+pub fn release(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join("instance.port"));
 }
 
 pub fn log_file(log_dir: &Path) -> PathBuf {

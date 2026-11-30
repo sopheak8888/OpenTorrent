@@ -23,9 +23,30 @@ It has a new interface and its own name. It does not contain code, art or brand 
 | Limits | Download and upload speed limits. Maximum active downloads with a queue. |
 | Seeding | Seed after download (on or off). Stop seeding at a ratio. |
 | Disk space | OpenTorrent checks free space before it adds a task. It pauses downloads when the disk is almost full. |
-| System | Notifications when a download completes. Start at login. Make OpenTorrent the default app for `.torrent` files and magnet links. One running copy: a second launch sends its links to the first. |
+| System | Notifications when a download completes. Start at login. Make OpenTorrent the default app for `.torrent` files and magnet links. One running copy: a second launch sends its links to the first and shows its window. |
+| Background | Close the window and downloads continue. An icon shows in the system tray (the menu bar on macOS). Open the window or quit from the icon. Optional: quit when all downloads are complete. Then OpenTorrent also does not stay in the background when there is nothing to download, for example at login. |
 | Appearance | Follow system, light or dark. Eight accent colors. |
 | Logs | Export logs from **Settings > Advanced**. |
+
+## Background mode
+
+Set it in **Settings > General > Background**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Keep downloading in the system tray when you close the window | On | The close button hides the window. Transfers, the queue and scheduled starts continue. If this is off, the close button quits OpenTorrent. |
+| Quit when all downloads are complete | On | In the background, OpenTorrent quits 5 seconds after the last download completes. It also quits when you close the window or start at login with nothing to download. Seeding stops when OpenTorrent quits. |
+
+These count as "something to download": a running or checking download, a download in the queue, and a download with a start time. Paused downloads, failed downloads and seeding do not count.
+
+To quit while background mode is on, click **Quit OpenTorrent** in the window or in the tray menu.
+
+Notes for each system:
+
+- **Windows:** click the tray icon to open the window. Right-click it for the menu. Windows can put a new icon in the hidden-icons area. Drag it to the taskbar to keep it visible.
+- **macOS:** the icon is in the menu bar. Click it for the menu. The Dock icon goes away while OpenTorrent runs in the background.
+- **Linux:** the icon uses the StatusNotifierItem standard (KDE, Xfce, Cinnamon, and Ubuntu's GNOME). Plain GNOME needs the "AppIndicator and KStatusNotifierItem Support" extension. On a Wayland desktop, OpenTorrent uses XWayland when background mode is on, because a Wayland window cannot hide itself. Without XWayland, OpenTorrent minimizes the window instead of hiding it.
+- **All systems:** if you cannot see the icon, start OpenTorrent again. The running copy shows its window.
 
 ## What OpenTorrent removes
 

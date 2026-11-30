@@ -10,6 +10,7 @@ mod platform;
 mod settings;
 mod single_instance;
 mod theme;
+mod tray;
 
 use std::sync::Mutex;
 
@@ -70,7 +71,8 @@ fn main() -> eframe::Result {
     let store = settings::Store::load(&paths.config_file);
     tracing::info!("OpenTorrent {} starting", env!("CARGO_PKG_VERSION"));
 
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("OpenTorrent")
             .with_app_id("opentorrent")
@@ -80,6 +82,19 @@ fn main() -> eframe::Result {
             .with_icon(theme::app_icon()),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    if store.settings.run_in_background && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if std::env::var_os("DISPLAY").is_some() {
+            // A Wayland window cannot hide itself. Use X11 (XWayland), so the window can go to the tray.
+            tracing::info!("using X11, so the window can hide in the tray");
+            options.event_loop_builder = Some(Box::new(|b| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                b.with_x11();
+            }));
+        } else {
+            platform::set_cannot_hide_window();
+        }
+    }
     eframe::run_native(
         "OpenTorrent",
         options,

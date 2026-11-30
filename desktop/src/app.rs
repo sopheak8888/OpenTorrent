@@ -13,7 +13,12 @@ use crate::analysis::{self, fmt_bytes, fmt_duration, fmt_speed, Health, Kind, Ri
 use crate::engine::{AddRequest, Engine, Event, FileView, PeerView, Preview, Source, TaskState, TaskView};
 use crate::platform;
 use crate::settings::{Accent, Paths, Store, TaskMeta, ThemeMode};
+use crate::single_instance;
 use crate::theme::{self, chip, thin_bar, Palette};
+use crate::tray::{self, Tray};
+
+/// In the background, wait this long with nothing to download before OpenTorrent quits.
+const IDLE_QUIT_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -177,6 +182,21 @@ pub struct SeedApp {
     started_at: Instant,
     minimize_on_start: bool,
     logo: egui::TextureHandle,
+    /// The window is hidden (or minimized) and OpenTorrent runs in the background.
+    background: bool,
+    /// Hide the window on the first frame. Set by a "--minimized" start.
+    background_on_start: bool,
+    /// The user or a rule asked to quit. Do not cancel the close request.
+    quitting: bool,
+    tray: Option<Tray>,
+    tray_failed: bool,
+    /// When the background had nothing to download for the first time in a row.
+    idle_since: Option<Instant>,
+    /// A download ran during this background period.
+    background_had_work: bool,
+    /// No tray icon, so the window is minimized, not hidden. The user can restore it from the taskbar.
+    background_minimized_at: Option<Instant>,
+    told_about_background: bool,
 }
 
 impl SeedApp {
@@ -195,6 +215,8 @@ impl SeedApp {
                 (None, Some(format!("{e:#}")))
             }
         };
+        // A start at login uses "--minimized". With background mode on, start in the tray.
+        let start_in_background = minimized && store.settings.run_in_background;
         let mut app = Self {
             engine,
             start_error,
@@ -233,12 +255,21 @@ impl SeedApp {
             applied_theme: None,
             new_tag: String::new(),
             started_at: Instant::now(),
-            minimize_on_start: minimized,
+            minimize_on_start: minimized && !start_in_background,
             logo: cc.egui_ctx.load_texture(
                 "logo",
                 egui::ColorImage::from_rgba_unmultiplied([96, 96], &theme::logo_rgba(96)),
                 egui::TextureOptions::LINEAR,
             ),
+            background: false,
+            background_on_start: start_in_background,
+            quitting: false,
+            tray: None,
+            tray_failed: false,
+            idle_since: None,
+            background_had_work: false,
+            background_minimized_at: None,
+            told_about_background: false,
         };
         if app.store.settings.start_at_login {
             let _ = platform::set_start_at_login(true);
@@ -266,6 +297,13 @@ impl SeedApp {
         std::thread::spawn(move || {
             let _ = notify_rust::Notification::new().appname("OpenTorrent").summary(&t).body(&b).show();
         });
+    }
+
+    /// Like "notify", but wait until the system has the message. Use it just before the process ends.
+    fn notify_and_wait(&self, title: &str, body: &str) {
+        if self.store.settings.notifications && platform::notifications_available() {
+            let _ = notify_rust::Notification::new().appname("OpenTorrent").summary(title).body(body).show();
+        }
     }
 
     fn meta(&mut self, hash: &str) -> &mut TaskMeta {
@@ -492,14 +530,18 @@ impl SeedApp {
         }
     }
 
+    /// Links and files from a second launch, or from macOS. A second launch also shows the window.
     fn take_incoming(&mut self, ctx: &egui::Context) {
         let incoming: Vec<String> = std::mem::take(&mut *self.incoming.lock());
         if !incoming.is_empty() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            debug_assert!(single_instance::SHOW.starts_with("--"));
+            self.show_window(ctx);
             self.pending.extend(incoming.into_iter().filter(|a| !a.starts_with("--")));
         }
+    }
 
+    /// Files dropped on the window, and text pasted in it. Call only while the window shows.
+    fn take_window_input(&mut self, ctx: &egui::Context) {
         // Files dropped on the window.
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
@@ -533,6 +575,149 @@ impl SeedApp {
                 self.open_add(Some(next));
             }
         }
+    }
+
+    // ---------- background mode ----------
+
+    fn has_download_work(&self) -> bool {
+        has_download_work(&self.tasks, &self.store.tasks)
+    }
+
+    /// The window close button. With background mode on, hide the window and keep going.
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if self.background {
+            // The system asks the hidden window to close, for example at log off. Quit.
+            tracing::info!("close request while in the background: quitting");
+            self.quitting = true;
+            return;
+        }
+        let s = &self.store.settings;
+        if !s.run_in_background {
+            return;
+        }
+        if s.quit_when_done && !self.has_download_work() {
+            tracing::info!("window closed with nothing to download: quitting");
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.enter_background(ctx, true);
+    }
+
+    /// Hide the window and show the tray icon. "announce" tells the user once where it went.
+    fn enter_background(&mut self, ctx: &egui::Context, announce: bool) {
+        if self.tray.is_none() && !self.tray_failed {
+            match Tray::new(ctx) {
+                Ok(t) => self.tray = Some(t),
+                Err(e) => {
+                    tracing::warn!("no tray icon: {e:#}");
+                    self.tray_failed = true;
+                }
+            }
+        }
+        self.background = true;
+        self.idle_since = None;
+        self.background_had_work = false;
+        if self.tray.is_some() && platform::can_hide_window() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            platform::show_in_dock(false);
+            self.background_minimized_at = None;
+        } else {
+            // Without a tray icon, a hidden window cannot come back. Minimize it.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            self.background_minimized_at = Some(Instant::now());
+        }
+        if let Some(t) = &mut self.tray {
+            t.set_visible(true);
+        }
+        tracing::info!("running in the background");
+        if announce && !self.told_about_background {
+            self.told_about_background = true;
+            self.notify(
+                "OpenTorrent is still running",
+                &format!("Downloads continue in the background. Open OpenTorrent from the {}.", tray::PLACE),
+            );
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        if self.background {
+            tracing::info!("leaving the background");
+        }
+        self.background = false;
+        self.idle_since = None;
+        self.background_minimized_at = None;
+        if let Some(t) = &mut self.tray {
+            t.set_visible(false);
+        }
+        platform::show_in_dock(true);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// Close the window and end the process. Transfers stop.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        self.store.save(&self.paths.config_file);
+        self.dirty = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Tray clicks, the tray tooltip and the "quit when done" rule. Runs once a second.
+    fn background_tick(&mut self, ctx: &egui::Context) {
+        let actions = self.tray.as_ref().map(Tray::take_actions).unwrap_or_default();
+        for a in actions {
+            match a {
+                tray::Action::Show => self.show_window(ctx),
+                tray::Action::Quit => {
+                    tracing::info!("quit from the tray");
+                    self.quit(ctx);
+                    return;
+                }
+            }
+        }
+        if !self.background {
+            return;
+        }
+        // A minimized window that the user restored from the taskbar is no longer in the background.
+        if let Some(at) = self.background_minimized_at {
+            if at.elapsed() > Duration::from_secs(2) && ctx.input(|i| i.viewport().minimized) == Some(false) {
+                self.show_window(ctx);
+                return;
+            }
+        }
+        let work = self.has_download_work();
+        let downloading = self.tasks.iter().filter(|t| !t.finished && t.state == TaskState::Downloading).count();
+        let down = self.speed_hist.back().map(|s| s.0).unwrap_or(0.0);
+        if let Some(t) = &mut self.tray {
+            t.set_tooltip(if downloading == 0 {
+                "OpenTorrent\nNo active downloads".to_string()
+            } else {
+                format!("OpenTorrent\n{downloading} downloading, ⬇ {}", fmt_speed(down))
+            });
+        }
+        if work {
+            self.background_had_work = true;
+            self.idle_since = None;
+            return;
+        }
+        if !self.store.settings.quit_when_done {
+            return;
+        }
+        let since = *self.idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < IDLE_QUIT_AFTER {
+            return;
+        }
+        if self.background_had_work {
+            tracing::info!("all downloads are complete: quitting");
+            self.notify_and_wait("Downloads Complete", "All downloads are complete. OpenTorrent has quit.");
+        } else {
+            tracing::info!("nothing to download in the background: quitting");
+        }
+        self.quit(ctx);
     }
 
     // ---------- actions ----------
@@ -841,6 +1026,39 @@ fn accent_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
 }
 
 impl eframe::App for SeedApp {
+    /// eframe calls this before each frame, and also while the window is hidden.
+    /// So all work that must continue in the background is here, not in "ui".
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.background_on_start) {
+            tracing::info!("started with --minimized: going to the background");
+            self.enter_background(ctx, false);
+        }
+        self.handle_events();
+        if self.last_refresh.elapsed() >= Duration::from_millis(1000) {
+            self.last_refresh = Instant::now();
+            self.refresh();
+            self.background_tick(ctx);
+        }
+        if self.last_disk_check.elapsed() >= Duration::from_secs(15) {
+            self.last_disk_check = Instant::now();
+            self.check_disk_space();
+        }
+        self.take_incoming(ctx);
+        self.handle_close_request(ctx);
+        if self.dirty && self.last_save.elapsed() > Duration::from_secs(2) {
+            self.store.save(&self.paths.config_file);
+            self.dirty = false;
+            self.last_save = Instant::now();
+        }
+        ctx.request_repaint_after(Duration::from_millis(1000));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.store.save(&self.paths.config_file);
+        single_instance::release(&self.paths.data_dir);
+        tracing::info!("OpenTorrent stopped");
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.minimize_on_start {
@@ -854,25 +1072,11 @@ impl eframe::App for SeedApp {
         }
         let p = theme::palette(ui.visuals().dark_mode, self.store.settings.accent);
 
-        self.handle_events();
-        if self.last_refresh.elapsed() >= Duration::from_millis(1000) {
-            self.last_refresh = Instant::now();
-            self.refresh();
-        }
-        if self.last_disk_check.elapsed() >= Duration::from_secs(15) {
-            self.last_disk_check = Instant::now();
-            self.check_disk_space();
-        }
         if self.last_clip_check.elapsed() >= Duration::from_secs(2) {
             self.last_clip_check = Instant::now();
             self.check_clipboard(&ctx);
         }
-        self.take_incoming(&ctx);
-        if self.dirty && self.last_save.elapsed() > Duration::from_secs(2) {
-            self.store.save(&self.paths.config_file);
-            self.dirty = false;
-            self.last_save = Instant::now();
-        }
+        self.take_window_input(&ctx);
 
         egui::Panel::left("sidebar")
             .exact_size(226.0)
@@ -981,6 +1185,14 @@ impl SeedApp {
                     self.stats_open = true;
                 }
             });
+            // With background mode on, the close button only hides the window.
+            if self.store.settings.run_in_background
+                && ui.button("Quit OpenTorrent").on_hover_text("Stop all transfers and close OpenTorrent").clicked()
+            {
+                let ctx = ui.ctx().clone();
+                tracing::info!("quit from the window");
+                self.quit(&ctx);
+            }
             ui.add_space(6.0);
             let (d, u) = self.speed_hist.back().copied().unwrap_or((0.0, 0.0));
             ui.horizontal(|ui| {
@@ -1811,6 +2023,26 @@ impl SeedApp {
                                     ui.checkbox(&mut s.watch_clipboard, "Offer to add torrent links found on the clipboard");
                                     ui.checkbox(&mut s.safety_check, "Safety check of file names before download");
                                     ui.add_space(12.0);
+                                    ui.label(RichText::new("Background").strong());
+                                    ui.checkbox(
+                                        &mut s.run_in_background,
+                                        format!("Keep downloading in the {} when you close the window", tray::PLACE),
+                                    );
+                                    ui.add_enabled_ui(s.run_in_background, |ui| {
+                                        ui.checkbox(&mut s.quit_when_done, "Quit when all downloads are complete");
+                                    });
+                                    ui.label(
+                                        RichText::new(if s.run_in_background && s.quit_when_done {
+                                            "OpenTorrent does not stay in the background when there is nothing to download, also at start. Seeding stops when OpenTorrent quits."
+                                        } else if s.run_in_background {
+                                            "OpenTorrent stays in the background until you click Quit OpenTorrent."
+                                        } else {
+                                            "Closing the window quits OpenTorrent and stops all transfers."
+                                        })
+                                        .size(11.5)
+                                        .color(p.dim),
+                                    );
+                                    ui.add_space(12.0);
                                     ui.label(RichText::new("Default Torrent Client").strong());
                                     if ui.button("Make OpenTorrent your default torrent client").clicked() {
                                         make_default = true;
@@ -2046,6 +2278,83 @@ fn card(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui)) {
 
 fn reveal_target(t: &TaskView) -> PathBuf {
     t.output_folder.clone()
+}
+
+/// True while a download runs, waits in the queue or waits for its start time.
+/// Seeding, paused and failed tasks do not count.
+fn has_download_work(tasks: &[TaskView], metas: &HashMap<String, TaskMeta>) -> bool {
+    tasks.iter().any(|t| {
+        let waiting = metas.get(&t.info_hash).is_some_and(|m| m.queued || m.scheduled_at.is_some());
+        !t.finished && (waiting || matches!(t.state, TaskState::Downloading | TaskState::Checking))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(hash: &str, state: TaskState, finished: bool) -> TaskView {
+        TaskView {
+            id: 0,
+            info_hash: hash.into(),
+            name: hash.into(),
+            state,
+            finished,
+            has_metadata: true,
+            total: 100,
+            done: if finished { 100 } else { 10 },
+            uploaded: 0,
+            down_bps: 0.0,
+            up_bps: 0.0,
+            live_peers: 0,
+            seeders: 0,
+            seen_peers: 0,
+            error: None,
+            output_folder: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn no_tasks_is_no_work() {
+        assert!(!has_download_work(&[], &HashMap::new()));
+    }
+
+    #[test]
+    fn downloading_and_checking_are_work() {
+        let none = HashMap::new();
+        assert!(has_download_work(&[task("a", TaskState::Downloading, false)], &none));
+        assert!(has_download_work(&[task("a", TaskState::Checking, false)], &none));
+    }
+
+    #[test]
+    fn seeding_completed_paused_and_failed_are_not_work() {
+        let none = HashMap::new();
+        let tasks = [
+            task("a", TaskState::Seeding, true),
+            task("b", TaskState::Completed, true),
+            task("c", TaskState::Paused, false),
+            task("d", TaskState::Error, false),
+        ];
+        assert!(!has_download_work(&tasks, &none));
+    }
+
+    #[test]
+    fn queued_or_scheduled_downloads_are_work() {
+        let tasks = [task("a", TaskState::Paused, false)];
+        let mut metas = HashMap::new();
+        metas.insert("a".to_string(), TaskMeta { queued: true, ..Default::default() });
+        assert!(has_download_work(&tasks, &metas));
+        metas.insert("a".to_string(), TaskMeta { scheduled_at: Some(Local::now()), ..Default::default() });
+        assert!(has_download_work(&tasks, &metas));
+    }
+
+    #[test]
+    fn a_finished_task_that_is_still_marked_queued_is_not_work() {
+        let tasks = [task("a", TaskState::Completed, true)];
+        let mut metas = HashMap::new();
+        metas.insert("a".to_string(), TaskMeta { queued: true, ..Default::default() });
+        assert!(!has_download_work(&tasks, &metas));
+    }
 }
 
 fn name_of(path: &str) -> &str {

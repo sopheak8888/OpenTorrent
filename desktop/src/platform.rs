@@ -87,6 +87,42 @@ pub fn notifications_available() -> bool {
     }
 }
 
+static CANNOT_HIDE_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A Wayland window cannot hide itself. OpenTorrent then minimizes the window instead.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn set_cannot_hide_window() {
+    CANNOT_HIDE_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn can_hide_window() -> bool {
+    !CANNOT_HIDE_WINDOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// macOS: remove the Dock icon while OpenTorrent runs from the menu bar, and put it back.
+/// Other systems: nothing to do. Call on the main thread.
+pub fn show_in_dock(show: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        // SAFETY: NSApplication is loaded (winit uses it) and this runs on the main thread.
+        // The policy values are NSApplicationActivationPolicyRegular (0) and ...Accessory (1).
+        unsafe {
+            let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+            let Some(app) = app else { return };
+            let policy: isize = if show { 0 } else { 1 };
+            let _: bool = msg_send![&*app, setActivationPolicy: policy];
+            if show {
+                let _: () = msg_send![&*app, activateIgnoringOtherApps: true];
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = show;
+}
+
 pub fn set_start_at_login(enable: bool) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_string_lossy().into_owned();
