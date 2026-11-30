@@ -178,6 +178,8 @@ pub struct SeedApp {
     last_clip_check: Instant,
     last_disk_check: Instant,
     applied_theme: Option<(ThemeMode, Accent)>,
+    /// When to draw the title bar again in the current theme. See platform::refresh_title_bar.
+    title_bar_refresh: Vec<Instant>,
     new_tag: String,
     started_at: Instant,
     minimize_on_start: bool,
@@ -194,6 +196,8 @@ pub struct SeedApp {
     idle_since: Option<Instant>,
     /// A download ran during this background period.
     background_had_work: bool,
+    /// This background period began with a "--minimized" start (at login), not a closed window.
+    background_from_start: bool,
     /// No tray icon, so the window is minimized, not hidden. The user can restore it from the taskbar.
     background_minimized_at: Option<Instant>,
     told_about_background: bool,
@@ -253,6 +257,7 @@ impl SeedApp {
             last_clip_check: Instant::now(),
             last_disk_check: Instant::now(),
             applied_theme: None,
+            title_bar_refresh: Vec::new(),
             new_tag: String::new(),
             started_at: Instant::now(),
             minimize_on_start: minimized && !start_in_background,
@@ -268,6 +273,7 @@ impl SeedApp {
             tray_failed: false,
             idle_since: None,
             background_had_work: false,
+            background_from_start: false,
             background_minimized_at: None,
             told_about_background: false,
         };
@@ -594,20 +600,16 @@ impl SeedApp {
             self.quitting = true;
             return;
         }
-        let s = &self.store.settings;
-        if !s.run_in_background {
-            return;
-        }
-        if s.quit_when_done && !self.has_download_work() {
-            tracing::info!("window closed with nothing to download: quitting");
+        if !self.store.settings.run_in_background {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        self.enter_background(ctx, true);
+        self.enter_background(ctx, false);
     }
 
-    /// Hide the window and show the tray icon. "announce" tells the user once where it went.
-    fn enter_background(&mut self, ctx: &egui::Context, announce: bool) {
+    /// Hide the window and show the tray icon. "from_start" is true for a start at login,
+    /// and false when the user closed the window.
+    fn enter_background(&mut self, ctx: &egui::Context, from_start: bool) {
         if self.tray.is_none() && !self.tray_failed {
             match Tray::new(ctx) {
                 Ok(t) => self.tray = Some(t),
@@ -620,6 +622,7 @@ impl SeedApp {
         self.background = true;
         self.idle_since = None;
         self.background_had_work = false;
+        self.background_from_start = from_start;
         if self.tray.is_some() && platform::can_hide_window() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             platform::show_in_dock(false);
@@ -633,7 +636,8 @@ impl SeedApp {
             t.set_visible(true);
         }
         tracing::info!("running in the background");
-        if announce && !self.told_about_background {
+        // Tell the user once where the window went. Not at login: the user did not close anything.
+        if !from_start && !self.told_about_background {
             self.told_about_background = true;
             self.notify(
                 "OpenTorrent is still running",
@@ -656,6 +660,15 @@ impl SeedApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.schedule_title_bar_refresh();
+    }
+
+    /// The window gets a new theme some time after we send it, and the window may still be
+    /// hidden at start. So draw the title bar again a few times in the next 2 seconds.
+    fn schedule_title_bar_refresh(&mut self) {
+        let now = Instant::now();
+        self.title_bar_refresh =
+            [300, 1000, 2000].into_iter().map(|ms| now + Duration::from_millis(ms)).collect();
     }
 
     /// Close the window and end the process. Transfers stop.
@@ -704,7 +717,9 @@ impl SeedApp {
             self.idle_since = None;
             return;
         }
-        if !self.store.settings.quit_when_done {
+        // Quit only when a download finished in the background, or when a start at login
+        // found nothing to do. A window that the user closed stays in the tray.
+        if !self.store.settings.quit_when_done || !(self.background_had_work || self.background_from_start) {
             return;
         }
         let since = *self.idle_since.get_or_insert_with(Instant::now);
@@ -1031,7 +1046,7 @@ impl eframe::App for SeedApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if std::mem::take(&mut self.background_on_start) {
             tracing::info!("started with --minimized: going to the background");
-            self.enter_background(ctx, false);
+            self.enter_background(ctx, true);
         }
         self.handle_events();
         if self.last_refresh.elapsed() >= Duration::from_millis(1000) {
@@ -1059,7 +1074,7 @@ impl eframe::App for SeedApp {
         tracing::info!("OpenTorrent stopped");
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.minimize_on_start {
             self.minimize_on_start = false;
@@ -1069,6 +1084,15 @@ impl eframe::App for SeedApp {
         if self.applied_theme != Some(wanted) {
             theme::apply(&ctx, wanted.0, wanted.1);
             self.applied_theme = Some(wanted);
+            self.schedule_title_bar_refresh();
+        }
+        let now = Instant::now();
+        if self.title_bar_refresh.iter().any(|t| *t <= now) {
+            self.title_bar_refresh.retain(|t| *t > now);
+            platform::refresh_title_bar(frame);
+        }
+        if let Some(next) = self.title_bar_refresh.iter().min() {
+            ctx.request_repaint_after(next.saturating_duration_since(now));
         }
         let p = theme::palette(ui.visuals().dark_mode, self.store.settings.accent);
 
@@ -2033,7 +2057,7 @@ impl SeedApp {
                                     });
                                     ui.label(
                                         RichText::new(if s.run_in_background && s.quit_when_done {
-                                            "OpenTorrent does not stay in the background when there is nothing to download, also at start. Seeding stops when OpenTorrent quits."
+                                            "Closing the window always keeps OpenTorrent in the tray. It quits when the downloads in the background are complete, or when a start at login finds nothing to download. Seeding stops when OpenTorrent quits."
                                         } else if s.run_in_background {
                                             "OpenTorrent stays in the background until you click Quit OpenTorrent."
                                         } else {

@@ -29,6 +29,11 @@ librqbit-dualstack-sockets = "0.7"
 # The "ksni" backend talks to the Linux tray over D-Bus. It needs no GTK or AppIndicator library.
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Only to repaint the title bar after a theme change. See platform::refresh_title_bar.
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Only to select the X11 backend. A Wayland window cannot hide itself in the tray.
 winit = { version = "0.30", default-features = false, features = ["x11"] }

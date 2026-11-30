@@ -108,6 +108,35 @@ pub fn register_notification_app() {
     });
 }
 
+/// Windows: draw the title bar again in the current theme. Windows changes the title bar
+/// colors only when the window becomes active or inactive, so a new theme stays invisible
+/// until the next click. Send the same message that a click sends. Other systems: nothing to do.
+pub fn refresh_title_bar(frame: &eframe::Frame) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCACTIVATE};
+        let handle = match frame.window_handle() {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!("title bar repaint: no window handle: {e}");
+                return;
+            }
+        };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+        let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: hwnd is the live window of this app, and this runs on its UI thread.
+        unsafe {
+            let active = (GetActiveWindow() == hwnd) as usize;
+            SendMessageW(hwnd, WM_NCACTIVATE, 1 - active, 0);
+            SendMessageW(hwnd, WM_NCACTIVATE, active, 0);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = frame;
+}
+
 static CANNOT_HIDE_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A Wayland window cannot hide itself. OpenTorrent then minimizes the window instead.

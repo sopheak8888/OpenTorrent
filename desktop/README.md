@@ -24,7 +24,7 @@ It has a new interface and its own name. It does not contain code, art or brand 
 | Seeding | Seed after download (on or off). Stop seeding at a ratio. |
 | Disk space | OpenTorrent checks free space before it adds a task. It pauses downloads when the disk is almost full. |
 | System | Notifications when a download completes. Start at login. Make OpenTorrent the default app for `.torrent` files and magnet links. One running copy: a second launch sends its links to the first and shows its window. |
-| Background | Close the window and downloads continue. An icon shows in the system tray (the menu bar on macOS). Open the window or quit from the icon. Optional: quit when all downloads are complete. Then OpenTorrent also does not stay in the background when there is nothing to download, for example at login. |
+| Background | Close the window and downloads continue. An icon shows in the system tray (the menu bar on macOS). Open the window or quit from the icon. Optional: quit when all downloads are complete, and do not stay in the background when a start at login finds nothing to download. |
 | Appearance | Follow system, light or dark. Eight accent colors. |
 | Logs | Export logs from **Settings > Advanced**. |
 
@@ -35,7 +35,7 @@ Set it in **Settings > General > Background**.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Keep downloading in the system tray when you close the window | On | The close button hides the window. Transfers, the queue and scheduled starts continue. If this is off, the close button quits OpenTorrent. |
-| Quit when all downloads are complete | On | In the background, OpenTorrent quits 5 seconds after the last download completes. It also quits when you close the window or start at login with nothing to download. Seeding stops when OpenTorrent quits. |
+| Quit when all downloads are complete | On | In the background, OpenTorrent quits 5 seconds after the last download completes. It also quits when a start at login finds nothing to download. A window that you close with nothing to download stays in the tray. Seeding stops when OpenTorrent quits. |
 
 These count as "something to download": a running or checking download, a download in the queue, and a download with a start time. Paused downloads, failed downloads and seeding do not count.
 

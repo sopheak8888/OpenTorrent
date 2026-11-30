@@ -3778,6 +3778,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "open",
  "parking_lot 0.12.5",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -3785,6 +3786,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

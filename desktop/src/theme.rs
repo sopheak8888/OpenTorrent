@@ -113,6 +113,13 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent: Accent) {
         ThemeMode::Light => egui::ThemePreference::Light,
         ThemeMode::Dark => egui::ThemePreference::Dark,
     });
+    // The system draws the title bar. Give it the same theme, so a light app does not get a
+    // dark title bar when the system uses dark mode (and the other way around).
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match mode {
+        ThemeMode::System => egui::SystemTheme::SystemDefault,
+        ThemeMode::Light => egui::SystemTheme::Light,
+        ThemeMode::Dark => egui::SystemTheme::Dark,
+    }));
     ctx.set_visuals_of(egui::Theme::Dark, visuals(&palette(true, accent)));
     ctx.set_visuals_of(egui::Theme::Light, visuals(&palette(false, accent)));
     ctx.all_styles_mut(|s| {
