@@ -575,6 +575,13 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
     private void applyFolder(File dir) {
         prefs.saveDir(dir.getAbsolutePath());
         folderChanged(dir.getAbsolutePath());
+        if (SaveFolder.onRemovableVolume(dir.getAbsolutePath())) {
+            message("Folder on an SD card or USB drive",
+                    "New torrents save to:\n" + dir.getAbsolutePath()
+                            + "\n\nThese drives use FAT32 or exFAT. OpenTorrent downloads the pieces "
+                            + "in order on these drives, so that writes stay fast. "
+                            + "FAT32 cannot keep files larger than 4 GB.");
+        }
     }
 
     private void folderChanged(String path) {

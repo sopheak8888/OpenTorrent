@@ -11,6 +11,7 @@ import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
 import org.libtorrent4j.Sha1Hash;
+import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
 import org.libtorrent4j.TorrentStatus;
@@ -104,11 +105,11 @@ public class TorrentBox {
     public synchronized void startSession() {
         if (sm != null) {
             if (sm.isRunning()) return;
-            sm.start();
+            sm.start(sessionParams());
             return;
         }
         sm = new SessionManager();
-        sm.start();
+        sm.start(sessionParams());
 
         try {
             SettingsPack sp = new SettingsPack();
@@ -133,6 +134,32 @@ public class TorrentBox {
         }
         Log.i(TAG, "session started, " + tasks.size() + " task(s)");
         notifyChanged();
+    }
+
+    /**
+     * Use the POSIX disk back end, not the default mmap back end. The mmap back end
+     * first sets each file to its full size. On an exFAT or FAT32 SD card, the system
+     * then writes zeros in all of that space. For a 100 GB torrent, the disk threads
+     * stay blocked for an hour, and the process cannot stop. The POSIX back end
+     * makes a file larger only when data comes in.
+     */
+    private static SessionParams sessionParams() {
+        SessionParams p = new SessionParams();
+        p.setPosixDiskIO();
+        return p;
+    }
+
+    /**
+     * Adds the torrent to the session. On a removable volume, the torrent downloads
+     * its pieces in order. Each write is then near the end of the file, so the system
+     * writes zeros only in a small gap (see SaveFolder.onRemovableVolume).
+     */
+    private void addToSession(TorrentInfo ti, File saveDir) {
+        if (SaveFolder.onRemovableVolume(saveDir.getAbsolutePath())) {
+            sm.download(ti, saveDir, null, null, null, TorrentFlags.SEQUENTIAL_DOWNLOAD);
+        } else {
+            sm.download(ti, saveDir);
+        }
     }
 
     public synchronized void stopSession() {
@@ -188,12 +215,12 @@ public class TorrentBox {
                     TorrentInfo ti = new TorrentInfo(f);
                     String n = ti.name();
                     if (n != null && n.length() > 0) t.name = n;
-                    sm.download(ti, new File(t.saveDir));
+                    addToSession(ti, new File(t.saveDir));
                     return;
                 }
             }
             if (t.magnet != null) {
-                sm.download(new TorrentInfo(fetchMagnetBytes(t.magnet)), new File(t.saveDir));
+                addToSession(new TorrentInfo(fetchMagnetBytes(t.magnet)), new File(t.saveDir));
             }
         } catch (Throwable e) {
             Log.w(TAG, "reattach failed " + t.name + ": " + e.getMessage());
@@ -325,7 +352,7 @@ public class TorrentBox {
         t.torrentPath = tf.getAbsolutePath();
         t.totalBytes = ti.totalSize();
 
-        sm.download(ti, saveDir);
+        addToSession(ti, saveDir);
         tasks.put(hex, t);
         persist();
         notifyChanged();

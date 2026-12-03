@@ -87,6 +87,23 @@ final class SaveFolder {
                 "primary:" + path.substring(root.length() + 1));
     }
 
+    /**
+     * True if the folder is on a removable volume, such as an SD card or a USB drive.
+     * Android formats these volumes with FAT32 or exFAT. These file systems have no
+     * sparse files: to make a file larger, the system first writes zeros in all of the
+     * new space. Thus a write far into a large empty file can block for many minutes.
+     */
+    static boolean onRemovableVolume(String path) {
+        if (path == null) return false;
+        String p = new File(path).getAbsolutePath();
+        if (!p.startsWith("/storage/")) return false;
+        String volume = p.substring("/storage/".length());
+        int slash = volume.indexOf('/');
+        if (slash >= 0) volume = volume.substring(0, slash);
+        // "emulated" and "self" are the device storage. Other names are volume IDs, such as "1A2B-3C4D".
+        return !volume.isEmpty() && !"emulated".equals(volume) && !"self".equals(volume);
+    }
+
     /** True if the folder exists (or this method can make it) and this method can write a file in it. */
     static boolean canWrite(File dir) {
         if (dir == null) return false;
