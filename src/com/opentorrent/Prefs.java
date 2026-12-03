@@ -12,6 +12,7 @@ public class Prefs {
     public static final String KEY_MAX_UL = "max_ul_kb";
     public static final String KEY_BATTERY_STOP = "battery_stop";
     public static final String KEY_PORT = "listen_port";
+    public static final String KEY_SAVE_DIR = "save_dir";
 
     private final SharedPreferences sp;
 
@@ -36,6 +37,13 @@ public class Prefs {
 
     public int listenPort() { return sp.getInt(KEY_PORT, 6881); }
     public void listenPort(int v) { sp.edit().putInt(KEY_PORT, v).apply(); }
+
+    /** The folder that the user chose for new torrents, or null for the default folder. */
+    public String saveDir() { return sp.getString(KEY_SAVE_DIR, null); }
+    public void saveDir(String v) {
+        if (v == null) sp.edit().remove(KEY_SAVE_DIR).apply();
+        else sp.edit().putString(KEY_SAVE_DIR, v).apply();
+    }
 
     /** Shared with TorrentBox persistence. */
     public SharedPreferences raw() { return sp; }

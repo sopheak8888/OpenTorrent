@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- blocksDescendants: the pause button and the toggle must not take focus.
+     If a row has a focusable child, ListView ignores taps and long-presses on
+     that row, and the torrent menu (pause, remove, delete) does not open. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:descendantFocusability="blocksDescendants"
     android:orientation="horizontal"
     android:paddingLeft="15dp"
     android:paddingRight="15dp"

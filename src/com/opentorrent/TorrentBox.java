@@ -5,6 +5,8 @@ import android.os.Environment;
 import android.util.Log;
 
 import org.libtorrent4j.AlertListener;
+import org.libtorrent4j.FileStorage;
+import org.libtorrent4j.SessionHandle;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
@@ -18,11 +20,14 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 /**
  * The whole torrent engine lives here: one session, one process, no alarms,
@@ -36,6 +41,7 @@ public class TorrentBox {
 
     private static final String TAG = "OpenTorrent";
     private static final String TASKS_KEY = "tasks_json";
+    private static final String ALREADY_ADDED = "This torrent is already in the list";
 
     public interface Listener {
         void onChanged();
@@ -159,7 +165,8 @@ public class TorrentBox {
                 String w = a.what();
                 if (w == null) return;
                 boolean interesting = w.contains("error") || w.contains("tracker")
-                        || "add_torrent".equals(w) || "state_changed".equals(w);
+                        || "add_torrent".equals(w) || "state_changed".equals(w)
+                        || "torrent_removed".equals(w) || w.startsWith("torrent_delete");
                 if (!interesting) return;
                 Log.i(TAG, "alert " + w + ": " + trim(a.message()));
             } catch (Throwable ignored) {
@@ -265,16 +272,7 @@ public class TorrentBox {
 
     public static File defaultSaveDir(Context c) {
         File f = new File(Environment.getExternalStorageDirectory(), "Download/OpenTorrent");
-        try {
-            if (f.exists() || f.mkdirs()) {
-                File probe = new File(f, ".probe");
-                if (probe.exists() || probe.createNewFile()) {
-                    probe.delete();
-                    return f;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+        if (SaveFolder.canWrite(f)) return f;
         File ext = c.getExternalFilesDir(null);
         if (ext == null) ext = c.getFilesDir();
         File fallback = new File(ext, "downloads");
@@ -282,12 +280,35 @@ public class TorrentBox {
         return fallback;
     }
 
+    /**
+     * The folder for new torrents: the folder that the user chose, else the default.
+     * If the app cannot write to the chosen folder (for example, the user removed
+     * the SD card), this method throws. It does not silently use a different folder.
+     */
+    public File saveDir() throws IOException {
+        String chosen = prefs.saveDir();
+        if (chosen == null) return defaultSaveDir(ctx);
+        File dir = new File(chosen);
+        if (!SaveFolder.canWrite(dir)) {
+            throw new IOException("Cannot write to " + chosen + ". Choose a different save folder.");
+        }
+        return dir;
+    }
+
+    /** The folder for new torrents, for display. */
+    public String saveDirPath() {
+        String chosen = prefs.saveDir();
+        return chosen != null ? chosen : defaultSaveDir(ctx).getAbsolutePath();
+    }
+
     /** Adds a .torrent payload (already decoded bytes). Safe from any thread. */
     public synchronized Task addTorrentFile(byte[] data, String displayName) throws Exception {
-        startSession();
         TorrentInfo ti = new TorrentInfo(data);
         String hex = ti.infoHash().toHex().toLowerCase();
-        File saveDir = defaultSaveDir(ctx);
+        // A second Task with the same hash would replace the first one and lose its folder and state.
+        if (tasks.containsKey(hex)) throw new IllegalStateException(ALREADY_ADDED);
+        File saveDir = saveDir();
+        startSession();
 
         File dir = new File(ctx.getFilesDir(), "torrents");
         dir.mkdirs();
@@ -324,6 +345,8 @@ public class TorrentBox {
                 if (hex == null) {
                     throw new IllegalArgumentException("Only 40-char hex info hashes are supported");
                 }
+                if (task(hex) != null) throw new IllegalStateException(ALREADY_ADDED);
+                saveDir(); // stop before the metadata wait if the save folder is not writable
                 startSession();
                 byte[] data = fetchMagnetBytes(uri);
                 if (data == null || data.length == 0) {
@@ -412,32 +435,86 @@ public class TorrentBox {
         }
     }
 
+    /** Works in all states: downloading, paused, complete, and with the engine stopped. */
     public synchronized void remove(String id, boolean deleteFiles) {
         Task t = tasks.get(id);
         if (t == null) return;
+        // Read the file list before this method deletes the .torrent file.
+        List<File> payload = deleteFiles ? payloadFiles(t) : Collections.<File>emptyList();
         TorrentHandle h = handle(t);
-        if (h != null) {
+        if (h != null && h.isValid()) {
             try {
-                sm.remove(h);
-            } catch (Throwable ignored) {
+                // With DELETE_FILES, libtorrent deletes the files after its disk writes stop.
+                if (deleteFiles) sm.remove(h, SessionHandle.DELETE_FILES);
+                else sm.remove(h);
+            } catch (Throwable e) {
+                Log.w(TAG, "remove failed " + t.name + ": " + e.getMessage());
             }
         }
         if (t.torrentPath != null) new File(t.torrentPath).delete();
         if (deleteFiles && t.saveDir != null) {
-            File target = new File(new File(t.saveDir), t.name);
-            if (target.exists()) deleteRecursive(target);
+            // Also delete here: a paused torrent or a stopped engine has no handle.
+            // A large torrent can have many files, so do not block the UI thread.
+            final String saveDir = t.saveDir;
+            final String hash = t.id;
+            final List<File> files = payload;
+            new Thread(() -> deletePayload(saveDir, hash, files), "delete-files").start();
         }
         tasks.remove(id);
         persist();
         notifyChanged();
     }
 
-    private static void deleteRecursive(File f) {
-        if (f.isDirectory()) {
-            File[] kids = f.listFiles();
-            if (kids != null) for (File k : kids) deleteRecursive(k);
+    /** The torrent's files in its save folder, from its saved .torrent file. */
+    private static List<File> payloadFiles(Task t) {
+        List<File> out = new ArrayList<>();
+        if (t.saveDir == null || t.torrentPath == null) return out;
+        File tf = new File(t.torrentPath);
+        if (!tf.isFile()) return out;
+        try {
+            FileStorage fs = new TorrentInfo(tf).files();
+            for (int i = 0; i < fs.numFiles(); i++) {
+                if (!fs.padFileAt(i)) out.add(new File(t.saveDir, fs.filePath(i)));
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "file list failed " + t.name + ": " + e.getMessage());
         }
-        f.delete();
+        if (out.isEmpty()) Log.w(TAG, "no file list for " + t.name + ": cannot delete its files");
+        return out;
+    }
+
+    /**
+     * Deletes only the files of the torrent, then its folders if they are empty.
+     * This method never deletes other files in the save folder.
+     */
+    private static void deletePayload(String saveDir, String hash, List<File> files) {
+        String root = canonical(new File(saveDir));
+        if (root == null) return;
+        String prefix = root + File.separator;
+        // Reverse order puts a subfolder before its parent folder.
+        TreeSet<String> dirs = new TreeSet<>(Collections.<String>reverseOrder());
+        int deleted = 0;
+        for (File f : files) {
+            String path = canonical(f);
+            if (path == null || !path.startsWith(prefix)) continue;
+            if (new File(path).delete()) deleted++;
+            for (File d = new File(path).getParentFile(); d != null; d = d.getParentFile()) {
+                String dp = d.getAbsolutePath();
+                if (!dp.startsWith(prefix)) break;
+                dirs.add(dp);
+            }
+        }
+        for (String d : dirs) new File(d).delete(); // a folder that is not empty stays
+        new File(root, "." + hash + ".parts").delete();
+        Log.i(TAG, "deleted " + deleted + " of " + files.size() + " file(s) in " + root);
+    }
+
+    private static String canonical(File f) {
+        try {
+            return f.getCanonicalPath();
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------ refresh

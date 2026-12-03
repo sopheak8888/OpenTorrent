@@ -15,6 +15,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
@@ -37,6 +38,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +48,7 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
 
     private static final int REQ_TORRENT_FILE = 11;
     private static final int REQ_NOTIF = 12;
+    private static final int REQ_FOLDER = 13;
 
     private static final String[] TAB_LABELS = {"All", "Downloading", "Complete"};
     private TorrentBox box;
@@ -65,6 +68,11 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
     private String lastHandledUri;
     private long lastHandledAt;
     private String query = "";
+
+    /** A picked folder that waits for "All files access". */
+    private File pendingFolder;
+    /** The folder line in the open Settings dialog, or null. */
+    private TextView settingsFolderLine;
 
     private int colorPrimary, colorText, colorSub, colorUnselect;
 
@@ -120,9 +128,11 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
             render();
         });
 
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            Task t = adapter.getItem(position);
-            if (t != null) showTaskMenu(t);
+        // Tap or long-press a torrent to open its menu (pause, remove, delete).
+        list.setOnItemClickListener((parent, view, position, id) -> openTaskMenu(position));
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            openTaskMenu(position);
+            return true;
         });
 
         etSearch.addTextChangedListener(new TextWatcher() {
@@ -221,7 +231,7 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
                         break;
                     case 1:
                         closeDrawer();
-                        toast("Saving to: " + TorrentBox.defaultSaveDir(this).getAbsolutePath());
+                        showFolderDialog();
                         break;
                     case 2:
                         closeDrawer();
@@ -413,6 +423,13 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
         ui.post(refresher);
         Log.i("OpenTorrent", "onResume intent: " + getIntent() + " data=" + getIntent().getData());
         handleIntent(getIntent());
+        if (pendingFolder != null) {
+            // Back from the "All files access" screen.
+            File dir = pendingFolder;
+            pendingFolder = null;
+            if (SaveFolder.canWrite(dir)) applyFolder(dir);
+            else toast("Save folder not changed: OpenTorrent cannot write to it");
+        }
         for (Task t : box.tasks()) {
             if (!t.paused && !t.complete) {
                 TorrentService.ensureRunning(this);
@@ -474,9 +491,14 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_TORRENT_FILE || resultCode != RESULT_OK || data == null) return;
+        if (resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri == null) return;
+        if (requestCode == REQ_FOLDER) {
+            onFolderPicked(uri);
+            return;
+        }
+        if (requestCode != REQ_TORRENT_FILE) return;
         try {
             byte[] bytes = readAll(uri);
             String name = uri.getLastPathSegment();
@@ -485,8 +507,87 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
             render();
             toast("Added");
         } catch (Throwable t) {
-            toast("Not a valid torrent: " + t.getMessage());
+            toast("Could not add: " + t.getMessage());
         }
+    }
+
+    // ------------------------------------------------------------- save folder
+
+    private void showFolderDialog() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Save folder")
+                .setMessage(box.saveDirPath() + "\n\nNew torrents save to this folder. "
+                        + "Torrents that are already in the list stay in their folder.")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Change", (d, w) -> pickFolder());
+        if (prefs.saveDir() != null) {
+            b.setNeutralButton("Use default", (d, w) -> {
+                prefs.saveDir(null);
+                folderChanged(box.saveDirPath());
+            });
+        }
+        b.show();
+    }
+
+    /** Opens the system folder picker. The result comes back in onActivityResult. */
+    private void pickFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        Uri start = SaveFolder.initialUri(box.saveDirPath());
+        if (start != null && Build.VERSION.SDK_INT >= 26) {
+            i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, start);
+        }
+        try {
+            startActivityForResult(i, REQ_FOLDER);
+        } catch (Throwable t) {
+            toast("This device has no folder picker");
+        }
+    }
+
+    private void onFolderPicked(Uri tree) {
+        File dir = SaveFolder.fromTreeUri(this, tree);
+        if (dir == null) {
+            message("Cannot use this folder",
+                    "Choose a folder in the device storage or on the SD card. "
+                            + "You cannot use folders from apps or cloud storage.");
+            return;
+        }
+        if (SaveFolder.canWrite(dir)) {
+            applyFolder(dir);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Allow file access")
+                    .setMessage("OpenTorrent cannot write to this folder:\n" + dir.getAbsolutePath()
+                            + "\n\nTurn on \"All files access\" for OpenTorrent. "
+                            + "When you come back, OpenTorrent uses this folder.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Open settings", (d, w) -> {
+                        pendingFolder = dir;
+                        requestAllFiles();
+                    })
+                    .show();
+            return;
+        }
+        message("Cannot write to this folder", dir.getAbsolutePath() + "\n\nChoose a different folder.");
+    }
+
+    private void applyFolder(File dir) {
+        prefs.saveDir(dir.getAbsolutePath());
+        folderChanged(dir.getAbsolutePath());
+    }
+
+    private void folderChanged(String path) {
+        if (settingsFolderLine != null) settingsFolderLine.setText("Save folder: " + path);
+        toast("New torrents save to:\n" + path);
+    }
+
+    private void message(String title, String text) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(text)
+                .setPositiveButton("OK", null)
+                .show();
     }
 
     private byte[] readAll(Uri uri) throws Exception {
@@ -586,6 +687,11 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
 
     // ------------------------------------------------------------------ actions
 
+    private void openTaskMenu(int position) {
+        if (position < 0 || position >= adapter.getCount()) return;
+        showTaskMenu(adapter.getItem(position));
+    }
+
     private void showTaskMenu(Task t) {
         String[] options = {t.paused ? "Resume" : "Pause", "Remove (keep files)",
                 "Remove and delete files", "Show save folder"};
@@ -654,16 +760,27 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
         final EditText port = numberField("Listening port", prefs.listenPort());
         root.addView(port);
 
-        TextView note = new TextView(this);
-        note.setText("Save folder: " + TorrentBox.defaultSaveDir(this).getAbsolutePath());
-        note.setTextSize(12);
-        note.setTextColor(colorSub);
-        note.setPadding(0, pad / 2, 0, 0);
-        root.addView(note);
+        TextView folder = new TextView(this);
+        folder.setText("Save folder: " + box.saveDirPath());
+        folder.setTextSize(12);
+        folder.setTextColor(colorSub);
+        folder.setPadding(0, pad / 2, 0, 0);
+        root.addView(folder);
+        settingsFolderLine = folder;
+
+        TextView change = new TextView(this);
+        change.setText("Change folder");
+        change.setTextSize(14);
+        change.setTextColor(colorPrimary);
+        change.setPadding(0, pad / 2, pad, pad / 2);
+        change.setOnClickListener(v -> pickFolder());
+        root.addView(change, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("Settings")
                 .setView(root)
+                .setOnDismissListener(d -> settingsFolderLine = null)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", (d, w) -> {
                     prefs.wifiOnly(wifiOnly.isChecked());
@@ -748,10 +865,27 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
         private final List<Task> data = new ArrayList<>();
         private final LayoutInflater inflater = LayoutInflater.from(MainActivity.this);
 
+        /**
+         * The list refreshes every second. notifyDataSetChanged() rebuilds all rows,
+         * and that cancels a tap that is in progress (pause button, toggle).
+         * When the rows show the same torrents, this method updates only the visible rows.
+         */
         void setData(List<Task> items) {
+            boolean sameRows = items.size() == data.size();
+            for (int i = 0; sameRows && i < items.size(); i++) {
+                sameRows = items.get(i).id.equals(data.get(i).id);
+            }
             data.clear();
             data.addAll(items);
-            notifyDataSetChanged();
+            if (!sameRows) {
+                notifyDataSetChanged();
+                return;
+            }
+            int first = list.getFirstVisiblePosition();
+            for (int i = 0; i < list.getChildCount(); i++) {
+                int position = first + i;
+                if (position < data.size()) bind(list.getChildAt(i), data.get(position));
+            }
         }
 
         @Override
@@ -767,8 +901,11 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
         public View getView(int position, View convertView, ViewGroup parent) {
             View v = convertView;
             if (v == null) v = inflater.inflate(R.layout.row_torrent, parent, false);
-            Task t = data.get(position);
+            bind(v, data.get(position));
+            return v;
+        }
 
+        private void bind(View v, Task t) {
             TextView name = (TextView) v.findViewById(R.id.tvName);
             TextView size = (TextView) v.findViewById(R.id.tvSize);
             TextView time = (TextView) v.findViewById(R.id.tvTime);
@@ -847,7 +984,6 @@ public class MainActivity extends Activity implements TorrentBox.Listener {
                     render();
                 });
             }
-            return v;
         }
     }
 }

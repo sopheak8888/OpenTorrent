@@ -13,11 +13,12 @@ No ads, no analytics, no push messaging, no boot receiver, no `JobScheduler`, no
 - Add **magnet links** or **`.torrent` files** (file picker, clipboard, or "Open with" from a file manager)
 - Torrent list with name, `done / total`, ETA, speed, peer count, and a 2 dp progress bar
 - Tabs: **All · Downloading · Complete**, plus search
-- Long-press a torrent: pause / resume / remove (keep files) / remove and delete files
+- Tap or long-press a torrent: pause / resume / remove (keep files) / remove and delete files. This works in all states, also while the torrent downloads
 - Settings: Wi-Fi-only transfers, max ↓/↑ rate, listening port, "keep seeding", auto-pause below a battery %
 - Foreground notification with overall progress and **Pause all / Resume all**
 - Slide-out drawer: Settings · Storage folder · About · **Exit**
-- Downloads land in `Download/OpenTorrent/`, visible to Gallery / VLC / My Files
+- Downloads land in `Download/OpenTorrent/` by default, visible to Gallery / VLC / My Files
+- **Storage folder** (drawer, or Settings → Change folder) sets the folder for new torrents: any folder in the device storage or on the SD card. Torrents that are already in the list stay in their folder
 - Recognises `.torrent` mime (`application/x-bittorrent`) and `file`/`content` URIs ending in `.torrent`
 
 ### Battery behaviour (the point of this project)
@@ -67,7 +68,7 @@ The first run downloads the libtorrent4j jars from Maven Central into `libs/` (g
 ```bash
 adb install -r OpenTorrent.apk
 
-# write access to Download/OpenTorrent (otherwise it falls back to app storage)
+# write access to the save folder (otherwise the default falls back to app storage)
 adb shell appops set com.opentorrent MANAGE_EXTERNAL_STORAGE allow
 
 # Android 13+
@@ -93,6 +94,7 @@ src/com/opentorrent/
   Task.java                  one torrent's data
   PillToggle.java            the 36×22 dp switch
   Prefs.java                 settings
+  SaveFolder.java            folder picker URI → file path, write check
 res/layout, res/drawable      the UI (custom top bar, tabs, row, drawer, bottom sheet)
 ```
 
